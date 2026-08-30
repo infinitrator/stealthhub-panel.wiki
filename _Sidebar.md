@@ -16,7 +16,6 @@
 - [Proxy-протоколы](06-PROXY-PROTOCOLS)
 - [Маршрутизация](07-ROUTING)
 - [Модули и обновления](08-MODULES-AND-UPDATES)
-- [Headscale](09-HEADSCALE)
 
 ## Эксплуатация
 
@@ -26,3 +25,5 @@
 - [Безопасность](13-SECURITY-OPERATIONS)
 - [Диагностика](14-TROUBLESHOOTING-AND-REFERENCE)
 - [0.1 beta audit](15-RELEASE-0.1-BETA)
+- [Адаптеры и reconciliation](16-ADAPTERS-AND-RECONCILIATION)
+- [Runtime compatibility](17-RUNTIME-COMPATIBILITY)

@@ -5,12 +5,13 @@ Infiproxy хранит состояние в трех разных местах,
 | Тип данных | Где хранится | Пример |
 |---|---|---|
 | Состояние control plane | SQLite панели | Администраторы, пользователи, Mihomo-профили, routing sets, настройки обновлений. |
-| Конфигурация процессов | Файлы ОС | `infiproxy.env`, Xray JSON, Headscale YAML, Nginx и SSH. |
+| Конфигурация процессов | Файлы ОС | `infiproxy.env`, runtime JSON/YAML, Nginx и SSH. |
 | Исполняемые версии | Versioned runtime directories | `/opt/infiproxy/cores/xray/<version>/xray` и symlink `current`. |
 
-Изменение одного слоя не синхронизирует другие автоматически. Например,
-изменение VLESS UUID в Xray не обновит `user.uuid` в SQLite, а изменение порта
-во вкладке **Protocols** не перепишет Xray inbound.
+Для поддержанных protocol/core adapters SQLite является desired state, а
+root-reconciler генерирует runtime config. Ручное изменение managed Xray,
+sing-box, Hysteria, TUIC или Mihomo config не обновляет SQLite и будет заменено
+следующим поколением. Nginx и SSH имеют отдельные контракты управления.
 
 ## 1. Вкладка Configs
 
@@ -82,14 +83,12 @@ config.json.infiproxy-bak-1786289123456
 | `sing-box-core` | `/etc/infiproxy-cores/sing-box/config.json` | 256 KiB | Да. |
 | `hysteria-core` | `/etc/infiproxy-cores/hysteria/config.yaml` | 128 KiB | Да. |
 | `tuic-core` | `/etc/infiproxy-cores/tuic/config.json` | 128 KiB | Да. |
-| `mtproto-core` | `/etc/infiproxy-cores/mtproto/mtproto.env` | 16 KiB | Да. |
-| `headscale-config` | `/etc/headscale/config.yaml` | 128 KiB | Да. |
-| `headscale-nginx` | `/etc/nginx/sites-available/infiproxy-headscale.conf` | 64 KiB | Нет. |
+| `mihomo-core` | `/etc/infiproxy-cores/mihomo/config.yaml` | 256 KiB | Да. |
 
 Для динамического модуля добавляется `module-<id>`, если его `config_path` еще
 не представлен фиксированным allowlist. Максимум динамического файла — 256 KiB;
 syntax определяется по расширению. Web write разрешается только под
-`/etc/infiproxy-cores/` и `/etc/headscale/`; остальные manifest paths read-only.
+`/etc/infiproxy-cores/`; остальные manifest paths read-only.
 
 ## 2. Универсальный безопасный цикл изменения
 
@@ -196,9 +195,11 @@ Bootstrap генерирует token через CSPRNG и печатает ег�
 INFIPROXY_CURRENT_COMMIT=<40-hex-installed-sha>
 ```
 
-Idempotent installer записывает exact Git commit установленного binary. Checker
-использует его вместо неоднозначного состояния checkout, а root updater меняет
-значение только после успешной сборки, установки и readiness-проверки.
+Idempotent installer записывает exact Git commit установленного binary как
+compatibility/diagnostic fallback. Источник истины для updater — root-owned
+`/var/lib/infiproxy-maintenance/panel-last-applied.sha`; stale env не может
+переопределить его. Marker меняется только после успешной сборки, установки и
+readiness-проверки.
 
 ### `RUST_LOG`
 
@@ -286,17 +287,17 @@ authorized_keys. Web-editor предоставляет доступ к файл�
 
 Файл: `/etc/infiproxy-cores/xray/config.json`.
 
-Starter template намеренно содержит:
+До первого reconcile starter template содержит:
 
 - `log.loglevel: warning`;
 - пустой массив `inbounds`;
 - outbound `freedom` с tag `direct`;
 - outbound `blackhole` с tag `blocked`.
 
-Пустой `inbounds` означает, что сразу после установки Xray не принимает
-клиентов. Для VLESS + REALITY/XHTTP нужно явно создать inbound, UUID/flow,
-transport и REALITY keys в синтаксисе установленной версии Xray. Затем те же
-клиентские значения внесите в Infiproxy/Mihomo.
+Пустой `inbounds` означает, что одна установка module еще не принимает
+клиентов. Настройте профиль и client/public secrets в web, private REALITY key
+через root-TUI, затем дождитесь `Applied`. Не поддерживайте параллельную ручную
+версию этого managed файла.
 
 Проверка:
 
@@ -314,8 +315,8 @@ sudo systemctl restart infiproxy-xray.service
 Файл: `/etc/infiproxy-cores/sing-box/config.json`.
 
 Starter template содержит log level `warn`, пустые `inbounds`, outbound
-`direct` и `block`. Он безопасно не открывает proxy listener, но не готов
-обслуживать Shadowsocks 2022, ShadowTLS или AnyTLS без ручного inbound.
+`direct` и `block`. Первый успешный reconcile заменяет его server config,
+собранным из enabled Shadowsocks/ShadowTLS/AnyTLS profiles.
 
 Проверка:
 
@@ -387,50 +388,15 @@ sudo journalctl -u infiproxy-tuic.service -n 100 --no-pager
 sudo ss -lunp | grep ':11443'
 ```
 
-## 10. Telegram MTProxy env
+## 10. Mihomo runtime YAML
 
-Файл: `/etc/infiproxy-cores/mtproto/mtproto.env`.
+Файл `/etc/infiproxy-cores/mihomo/config.yaml` генерируется reconciler из
+enabled Trojan/Snell/Mieru profiles. Не редактируйте managed listeners вручную:
+следующее поколение заменит изменения. Проверка: `mihomo -t -f <path>`.
 
-| Переменная | Назначение | Безопасное значение |
-|---|---|---|
-| `MTPROTO_PORT` | Публичный TCP-порт proxy. | `8444`; TCP `8443` зарезервирован стартовым профилем VLESS XHTTP. |
-| `MTPROTO_STATS_PORT` | Локальный stats listener. | `8888`; не публиковать firewall. |
-| `MTPROTO_SECRET` | 16 bytes в виде ровно 32 hex symbols. | Генерируется из CSPRNG в TUI. |
-| `MTPROTO_WORKERS` | Число worker processes. | `2`, допустимо `1..16`; на слабом VPS начать с `1`. |
-| `MTPROTO_AES_PWD` | Telegram `proxy-secret`. | `/etc/infiproxy-cores/mtproto/proxy-secret`. |
-| `MTPROTO_PROXY_CONFIG` | Telegram upstream topology config. | `/etc/infiproxy-cores/mtproto/proxy-multi.conf`. |
+## 11. TLS-материалы proxy-runtime
 
-Template secret из нулей является placeholder. Не запускайте публичный proxy с
-ним. Используйте TUI **Guided initial setup**, который делает backup старого env,
-скачивает оба upstream-файла и генерирует secret.
-
-## 11. Headscale YAML
-
-Файл: `/etc/headscale/config.yaml`.
-
-Он подробно разобран в [разделе 9](09-HEADSCALE). Критичные группы:
-
-| Группа | За что отвечает |
-|---|---|
-| `server_url` | Канонический HTTPS URL control server. |
-| `listen_addr` | Локальный HTTP listener; Infiproxy использует `127.0.0.1:8088`. |
-| `metrics_listen_addr` | Локальная метрика; `127.0.0.1:9098`. |
-| `grpc_listen_addr` | gRPC listener; `127.0.0.1:50443`. |
-| `prefixes` | Выделяемые mesh IPv4/IPv6 ranges. |
-| `database.sqlite.path` | Отдельная Headscale SQLite database. |
-| `dns` | MagicDNS и upstream resolvers. |
-| `policy.path` | ACL policy; пустое значение не равно продуманной least-privilege policy. |
-
-Проверка обязательна:
-
-```bash
-sudo headscale -c /etc/headscale/config.yaml configtest
-sudo systemctl restart headscale.service
-```
-
-## 12. TLS-материалы proxy-runtime
-
-Starter Hysteria и TUIC ожидают:
+Hysteria, TUIC, AnyTLS TLS, Trojan TLS и TrustTunnel H2 ожидают:
 
 ```text
 /etc/infiproxy-cores/tls/fullchain.pem
@@ -450,6 +416,14 @@ Starter Hysteria и TUIC ожидают:
 Предпочтителен отдельный proxy hostname и автоматический deploy hook, который
 сначала проверяет новые файлы, выставляет `root:<runtime-group> 0640`, затем
 рестартует только нужный unit.
+
+Inventory выполняет только чтение: различает regular file и symlink на regular
+file, проверяет root ownership и отсутствие небезопасной записи, срок
+сертификата и SAN для SNI включенного профиля. При missing/expired/mismatch
+сертификатный profile показывается как pending и reconciler не выбирает runtime.
+Проверка не читает содержимое private key, не выпускает сертификат и не копирует
+пути из legacy config. Профили REALITY, ShadowTLS, ResTLS, JLS, ShadowQUIC и
+Sudoku не зависят от этой пары и не блокируются её отсутствием.
 
 ## 13. Секреты в SQLite
 
@@ -486,7 +460,6 @@ fail-closed с HTTP 503. Процедура внесения и сверки о�
 | `/opt/infiproxy/cores` | `root:root` | `0755` | Versioned binaries. |
 | `/etc/infiproxy-cores` | `root:infiproxy` | `0770` | Runtime configs. |
 | `/var/log/infiproxy-cores` | `infiproxy:infiproxy` | `0750` | Runtime logs, если unit их использует. |
-| `/etc/headscale` | `root:infiproxy` | `0770` | Headscale config readable/editable panel group. |
 
 Файлы runtime config обычно `root:infiproxy 0660`. Это позволяет веб-процессу
 редактировать allowlisted configs, но расширяет последствия компрометации admin
@@ -507,7 +480,7 @@ sudo chmod 0640 /var/lib/infiproxy/infiproxy.sqlite*
 ### Production-oriented
 
 1. Panel bind остается `127.0.0.1:8080`, cookie Secure включен.
-2. Panel, Headscale и proxy protocols получают отдельные hostnames/listeners.
+2. Panel и proxy protocols получают отдельные hostnames/listeners.
 3. Все placeholders заменены уникальными случайными credentials.
 4. Server config и Mihomo profile сверены по полям в таблице до выдачи подписки.
 5. Каждый config validation включен в change runbook.

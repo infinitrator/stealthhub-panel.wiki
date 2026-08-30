@@ -4,8 +4,9 @@
 
 ## Перед настройкой
 
-Runtime module — исполняемый файл и systemd unit. Protocol profile — клиентская
-конфигурация. Между ними нет автоматического двустороннего binding.
+Runtime module — исполняемый файл и systemd unit. Protocol profile — desired
+client/server resource. Между ними нет двустороннего импорта ручных файлов, но
+поддержанный adapter однонаправленно и атомарно строит runtime config из SQLite.
 
 Для каждого транспорта заполните таблицу соответствия:
 
@@ -28,21 +29,18 @@ sudo systemctl status <unit> --no-pager
 
 После установки:
 
-1. сохраните backup starter config;
-2. сгенерируйте credentials локальным binary/openssl;
-3. заполните server config;
-4. проверьте синтаксис без restart, если core умеет;
+1. сохраните backup существующего config при миграции;
+2. создайте client secrets в web и private server secrets в root-TUI;
+3. настройте и включите protocol profile;
+4. дождитесь совпадения desired/applied generation;
 5. откройте firewall port;
-6. `enable --now` unit;
-7. прочитайте journal;
-8. проверьте socket;
-9. настройте client profile и secret values;
-10. проведите end-to-end test.
+6. прочитайте reconcile/runtime journals;
+7. проверьте socket и внешний handshake;
+8. проведите end-to-end test подписки.
 
 ```bash
-sudo cp -a /etc/infiproxy-cores/<core>/config.* \
-  /etc/infiproxy-cores/<core>/config.pre-change
-sudo systemctl enable --now infiproxy-<core>.service
+sudo systemctl start infiproxy-reconcile.service
+sudo journalctl -u infiproxy-reconcile.service -n 100 --no-pager
 sudo journalctl -u infiproxy-<core>.service -n 100 --no-pager
 sudo ss -lntup
 ```
@@ -123,8 +121,10 @@ sudo journalctl -u infiproxy-xray.service -n 100 --no-pager
 sudo ss -lntp | grep ':8443'
 ```
 
-Если generator использует UUID каждого subscription user, server clients list
-нужно обновлять при создании/удалении user. Панель этого пока не делает.
+Для профилей с `PerUserUuid` root reconciler пересобирает server clients list
+при создании, отключении и удалении user. После активации core adapter повторно
+читает live config; несовпадение UUID-set вызывает rollback. В UI сохраняются
+только counts, но не UUID.
 
 ### XHTTP или TCP/RAW
 
@@ -255,7 +255,7 @@ sudo journalctl -u infiproxy-hysteria.service -n 100 --no-pager
 sudo ss -lnup | grep ':443'
 ```
 
-Hysteria `2.12.1` не предоставляет отдельный `--check`. Панель проверяет YAML,
+Если установленная Hysteria не предоставляет отдельный `--check`, панель проверяет YAML,
 но семантическую проверку выполняйте контролируемым рестартом с готовым rollback;
 для foreground-диагностики сначала остановите unit, чтобы не открыть второй
 server на том же UDP-порту.
@@ -297,8 +297,8 @@ Starter config:
 ### Users map
 
 Mihomo profile отправляет `uuid` Infiproxy user и shared `tuic.password`.
-Добавьте каждый UUID в TUIC users map с тем же password. После создания нового
-panel user его TUIC-доступ не заработает, пока server map не обновлен.
+TUIC adapter строит users map из enabled desired users; live observation после
+активации сравнивает ключи map и откатывает поколение при drift.
 
 ### Проверка
 
@@ -313,63 +313,102 @@ TUIC server `1.0.0` не предоставляет отдельную кома�
 JSON; полная проверка — controlled restart, active UDP listener и реальный
 client handshake. Пустой `users` starter map намеренно не запускается.
 
-## Telegram MTProxy
+## Mihomo: Trojan, Snell и Mieru
 
-### Чем отличается
-
-MTProxy обслуживает только Telegram MTProto clients. Он не является generic
-Mihomo proxy и не появляется в subscription YAML.
-
-Official upstream использует:
-
-- `proxy-secret` для связи с Telegram infrastructure;
-- `proxy-multi.conf`, который Telegram рекомендует периодически обновлять;
-- 16-byte/32-hex client secret;
-- public client port;
-- local stats port;
-- число worker processes.
-
-См. [TelegramMessenger/MTProxy](https://github.com/TelegramMessenger/MTProxy).
-
-### Файлы и unit
+Один `mihomo` runtime обслуживает три независимых TCP listener. Config строится
+атомарно из enabled profiles, проверяется командой `mihomo -t -f`, а после
+restart reconciler проверяет PID-owned listeners и user set.
 
 ```text
-/opt/infiproxy/cores/mtproto/current/mtproto-proxy
-/etc/infiproxy-cores/mtproto/mtproto.env
-/etc/infiproxy-cores/mtproto/proxy-secret
-/etc/infiproxy-cores/mtproto/proxy-multi.conf
-infiproxy-mtproto.service
+/opt/infiproxy/cores/mihomo/current/mihomo
+/etc/infiproxy-cores/mihomo/config.yaml
+infiproxy-mihomo.service
 ```
 
-TUI **Guided initial setup**:
+| Профиль | Auth | TLS | Starter port |
+|---|---|---|---|
+| `trojan-tls` | UUID пользователя как уникальный Trojan password | certificate/key, SNI, uTLS fingerprint клиента | TCP 12443 |
+| `snell-v5` | общий `snell.psk` | не используется базовой композицией | TCP 13443, UDP передается внутри TCP |
+| `mieru` | UUID как username и общий `mieru.password` | protocol-native transport | TCP 14443 |
 
-1. определяет/спрашивает public host;
-2. предлагает public port `8444`, который не пересекается со встроенным
-   профилем VLESS XHTTP на TCP `8443`;
-3. предлагает stats port `8888`;
-4. предлагает 2 workers (`1..16`);
-5. генерирует secret или принимает ровно 32 hex;
-6. скачивает два official upstream файла;
-7. backup-ит env и пишет новый;
-8. печатает `https://t.me/proxy?...`;
-9. отдельно спрашивает, enable/start ли unit.
+Trojan и Mieru участвуют в user reconciliation: отключенный пользователь
+исчезает из server config. Snell использует shared PSK и поэтому не даёт
+индивидуального отзыва без смены ключа.
 
-Stats listener не открывайте наружу. В текущем systemd argv secret находится в
-process arguments после expansion env; ограничьте локальный доступ к process
-metadata и не публикуйте diagnostic dumps.
+Перед включением Trojan положите certificate и private key в общий TLS tree и
+задайте SNI, совпадающий с сертификатом. Для Snell и Mieru создайте secret refs
+в панели. После установки runtime выполните:
 
-### Refresh upstream config
+```bash
+sudo /opt/infiproxy/cores/mihomo/current/mihomo -t \
+  -f /etc/infiproxy-cores/mihomo/config.yaml
+sudo systemctl start infiproxy-reconcile.service
+sudo systemctl status infiproxy-mihomo.service --no-pager
+sudo ss -lntp | grep -E ':(12443|13443|14443)\b'
+```
 
-Telegram upstream README рекомендует обновлять `proxy-multi.conf` примерно раз в
-день. Используйте TUI **Refresh Telegram upstream config**, затем controlled
-restart и проверку журнала.
+## Декларативные композиции и исследованные кандидаты
 
-### Секреты с prefix
+Каждый selectable adapter объявляет `protocol`, `transport`, `security`,
+optional `flow` и maturity. GUI показывает только целые зарегистрированные
+комбинации; произвольное смешивание несовместимых слоёв не предлагается.
 
-Official upstream описывает prefix `dd` для random padding в client secret. TUI
-генерирует базовые 32 hex и валидирует именно эту длину; advanced variants
-требуют ручной проверки совместимости и не должны вводиться в это поле как
-34+ символа без изменения manager contract.
+| Selectable adapter | Композиция | Готовность |
+|---|---|---|
+| `vless-reality-xhttp` | VLESS + XHTTP + REALITY | Stable |
+| `vless-reality-tcp` | VLESS + TCP + REALITY | Stable |
+| `vless-shadowtls-v3` | VLESS + TCP + ShadowTLS v3, без Vision | Experimental |
+| `vless-restls` | VLESS + TCP + ResTLS, без Vision | Experimental |
+| `vless-jls` | VLESS + TCP + JLS, без Vision | Experimental |
+| `anytls-tls` | AnyTLS + TCP + TLS | Stable |
+| `anytls-shadowtls-v3` | AnyTLS + TCP + ShadowTLS v3 | Stable |
+| `anytls-restls` | AnyTLS + TCP + ResTLS | Experimental |
+| `anytls-jls` | AnyTLS + TCP + JLS | Experimental |
+| `shadowsocks2022-shadow-tls` | SS2022 + TCP + ShadowTLS v3 | Stable |
+| `hysteria2` | Hysteria2 + QUIC + TLS/optional Salamander | Stable |
+| `any-tls` | AnyTLS + TCP + TLS | Experimental |
+| `tuic` | TUIC v5 + QUIC + TLS | Stable |
+| `trojan-tls` | Trojan + TCP + TLS/uTLS | Stable |
+| `trojan-shadowtls-v3` | Trojan + TCP + ShadowTLS v3 | Stable |
+| `trojan-restls` | Trojan + TCP + ResTLS | Experimental |
+| `trojan-jls` | Trojan + TCP + JLS | Experimental |
+| `trojan-reality` | Trojan + TCP + REALITY | Stable |
+| `snell-v5` | Snell v5 + TCP + PSK | Stable |
+| `snell-v5-shadowtls-v3` | Snell v5 + ShadowTLS v3 | Stable |
+| `snell-v5-restls` | Snell v5 + ResTLS | Experimental |
+| `snell-v5-jls` | Snell v5 + JLS | Experimental |
+| `mieru` | Mieru + TCP + protocol auth | Stable |
+| `trusttunnel-h2` | TrustTunnel + TCP/H2 + TLS | Experimental |
+| `shadowquic` | ShadowQUIC + UDP/QUIC + intrinsic JLS | Experimental |
+| `sudoku-httpmask` | Sudoku + legacy HTTPMask + ChaCha20-Poly1305 | Experimental |
+
+Таблица ниже фиксирует ecosystem support, а не обещает готовый Infiproxy
+adapter. Baseline исследования — stable Mihomo `v1.19.30`. Если upstream не
+указывает первую версию поля, minimum намеренно не угадывается: требуется
+документация и config canary установленного binary.
+
+| Кандидат | Client / server | Auth и ресурсы | Maturity | В Infiproxy |
+|---|---|---|---|---|
+| AnyTLS + JLS | Mihomo outbound + inbound | AnyTLS password, JLS user/password, fallback destination | Experimental | Реализован `anytls-jls`; exact parser/server canary пройден |
+| AnyTLS + ResTLS | Mihomo outbound + inbound | AnyTLS password, ResTLS password/destination | Experimental | Реализован `anytls-restls`; exact parser/server canary пройден |
+| VLESS + ShadowTLS/JLS/ResTLS | Mihomo outbound + inbound | UUID users и credential ровно одной wrapper | Experimental | Три capabilities реализованы без Vision; exact parser/server canary пройден |
+| Trojan TLS/ShadowTLS/ResTLS/JLS/REALITY | Mihomo outbound + inbound | UUID password и credential выбранной единственной wrapper | Stable/Experimental | Все пять явных capabilities реализованы и проверены `v1.19.30` |
+| ShadowQUIC | Mihomo outbound + inbound; JLS всегда включён | UUID auth, QUIC/JLS, camouflage upstream | Experimental | Реализован `shadowquic`; `zero-rtt=false`, exact parser/server canary пройден |
+| Snell v5 plain/ShadowTLS/ResTLS/JLS | Mihomo outbound + inbound | shared PSK и optional wrapper credential | Stable/Experimental | Все четыре capabilities реализованы и проверены `v1.19.30` |
+| Mieru TCP | Mihomo outbound + inbound | username/password | Stable | Реализован `mieru` |
+| MASQUE | Mihomo outbound; matching public inbound не подтверждён | ECDSA key pair, tunnel CIDR, optional SNI | Unsupported | Не предлагается |
+| TrustTunnel | Mihomo outbound + inbound | UUID auth, domain, certificate/key, HTTP/2 | Experimental | Реализован `trusttunnel-h2`; H3 не exposed до dual TCP/UDP listener claims |
+| Sudoku HTTPMask | Mihomo outbound + inbound | shared key, matching path, ChaCha20-Poly1305 | Experimental | Реализован `sudoku-httpmask`; legacy mode не заявляет CDN compatibility |
+
+Первичные источники: [AnyTLS outbound](https://wiki.metacubex.one/en/config/proxies/anytls/),
+[AnyTLS inbound](https://wiki.metacubex.one/en/config/inbound/listeners/anytls/),
+[VLESS inbound](https://wiki.metacubex.one/en/config/inbound/listeners/vless/),
+[TLS/uTLS](https://wiki.metacubex.one/en/config/proxies/tls/),
+[ShadowQUIC](https://wiki.metacubex.one/en/config/proxies/shadowquic/),
+[Snell](https://wiki.metacubex.one/en/config/proxies/snell/),
+[Mieru](https://wiki.metacubex.one/en/config/proxies/mieru/),
+[MASQUE](https://wiki.metacubex.one/en/config/proxies/masque/) и
+[TrustTunnel](https://wiki.metacubex.one/en/config/proxies/trusttunnel/).
 
 ## Маскировка: практические оговорки
 
@@ -390,8 +429,8 @@ certificate mismatch или активный probe могут выдать се�
 
 - VLESS REALITY XHTTP/RAW как основной TCP transport;
 - Hysteria2 или TUIC как QUIC speed fallback, но не оба без необходимости;
-- MTProto только для Telegram;
-- отдельный Headscale hostname/mesh use case;
+- Trojan/Snell/Mieru через отдельный Mihomo runtime при необходимости TCP fallback;
+- отдельные hostnames для административного HTTPS и proxy endpoints;
 - server credentials per user там, где runtime поддерживает;
 - inactive/unused units disabled и ports закрыты.
 

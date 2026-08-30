@@ -1,5 +1,11 @@
 # Бэкапы, восстановление и удаление
 
+> [!IMPORTANT]
+> Headscale и MTProto/MTProxy удалены из активного продукта. Их упоминания ниже
+> относятся только к сохранению, ручному восстановлению или удалению данных от
+> прежних установок. Панель, installer и TUI больше не устанавливают и не
+> управляют этими сервисами.
+
 Резервная копия Infiproxy должна защищать не только бинарник панели. На сервере
 есть как минимум две независимые базы данных, runtime-конфиги, TLS-ключи,
 module manifests, systemd units и DNS/certificate state.
@@ -17,7 +23,8 @@ module manifests, systemd units и DNS/certificate state.
 | База панели | `/var/lib/infiproxy/infiproxy.sqlite` | Администраторы, session records, пользователи, subscription tokens, UUID, профили, routes, settings, secret values. |
 | База Headscale | `/var/lib/headscale/db.sqlite` | Узлы, users, routes, pre-auth state и координационные данные. |
 | Panel env | `/etc/infiproxy/infiproxy.env` | Bind, DB URL, cookie flags и logging. |
-| Proxy configs | `/etc/infiproxy-cores` | Server inbounds, credentials, TLS paths и MTProto env/upstream files. |
+| Private server secrets | `/etc/infiproxy/secrets.d` | Private keys/passwords, недоступные web-процессу. |
+| Proxy configs | `/etc/infiproxy-cores` | Server inbounds, credentials, TLS paths и legacy MTProto files. |
 | Headscale config | `/etc/headscale` | Public URL, prefixes, MagicDNS, ACL path и keys. |
 | Module registry | `/etc/infiproxy-modules.d` | Какие модули зарегистрированы и как обновляются. |
 | Module catalog | `/etc/infiproxy-modules.available.d` | Доступные manifests, включая импортированные. |
@@ -65,6 +72,7 @@ config.json.infiproxy-bak-<unix_timestamp>
 | Файл | Данные |
 |---|---|
 | `infiproxy` | Предыдущий `/usr/local/bin/infiproxy`, если существовал. |
+| `control-binaries/` | Panel, manifest, Headscale и reconcile helpers либо маркеры их отсутствия. |
 | `infiproxy.sqlite` | Online-consistent SQLite `.backup` базы панели. |
 | `system-configs.tar.gz` | Panel env, proxy configs, Headscale config, updater config, active/available manifests, Nginx sites. |
 | `metadata.env` | UTC creation time, previous Git commit и факт существования БД. |
@@ -83,7 +91,8 @@ Default retention — 30 дней через `INFIPROXY_BACKUP_RETENTION_DAYS`. 
 4. Восстановить SQLite с владельцем `infiproxy` и mode `0640`.
 5. Вернуть source checkout на предыдущий commit.
 6. Установить предыдущий binary.
-7. Повторно выполнить старый installer и запустить panel unit.
+7. Вернуть privileged helper binaries, включая reconciler.
+8. Повторно выполнить старый installer и запустить panel unit.
 
 Автоматический rollback является best effort. Строка `warning: automatic ...
 incomplete` требует ручного восстановления.
@@ -115,7 +124,7 @@ symlink `current` переключается атомарно. Если восс
 
 - **Force env template rewrite** копирует старый env в
   `infiproxy.env.bak.YYYYMMDDHHMMSS`.
-- MTProto setup копирует старый `mtproto.env` в `.bak.<timestamp>`.
+- Legacy MTProto `.bak.<timestamp>` может присутствовать после старой версии.
 - Headscale config writer копирует старый YAML в `.bak.<timestamp>`.
 
 Эти backups локальные и не имеют retention.
@@ -188,6 +197,7 @@ for path in \
   /etc/infiproxy-modules.available.d \
   /etc/infiproxy-update.conf \
   /etc/nginx/sites-available/infiproxy.conf \
+  /etc/nginx/sites-available/infiproxy-subscription.conf \
   /etc/nginx/sites-available/infiproxy-headscale.conf \
   /etc/systemd/system/infiproxy.service \
   /etc/systemd/system/infiproxy-panel-update.service \
@@ -196,6 +206,9 @@ for path in \
   /etc/systemd/system/infiproxy-module-update.service \
   /etc/systemd/system/infiproxy-module-update.timer \
   /etc/systemd/system/infiproxy-module-update.path \
+  /etc/systemd/system/infiproxy-reconcile.service \
+  /etc/systemd/system/infiproxy-reconcile.timer \
+  /etc/systemd/system/infiproxy-reconcile.path \
   /etc/systemd/system/infiproxy-xray.service \
   /etc/systemd/system/infiproxy-sing-box.service \
   /etc/systemd/system/infiproxy-hysteria.service \
@@ -308,7 +321,7 @@ curl -fsS http://127.0.0.1:8080/ready
 На уже используемом host извлекайте archive во временный каталог и переносите
 файлы выборочно, чтобы не затереть новый SSH/Nginx/systemd config.
 
-## 5. Восстановление Headscale
+## 5. Ручное восстановление legacy Headscale
 
 Headscale database восстанавливается независимо:
 
@@ -491,7 +504,6 @@ RPO — сколько данных допустимо потерять по в�
 ## 12. Связанные разделы
 
 - [Модули и обновления](08-MODULES-AND-UPDATES)
-- [Headscale](09-HEADSCALE)
 - [Конфигурация](11-CONFIGURATION)
 - [Безопасная эксплуатация](13-SECURITY-OPERATIONS)
 - [Диагностика](14-TROUBLESHOOTING-AND-REFERENCE)

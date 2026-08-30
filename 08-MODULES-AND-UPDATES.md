@@ -1,11 +1,11 @@
 # Модули и обновления
 
-[Назад: маршрутизация](07-ROUTING) | [К оглавлению](Home) | [Далее: Headscale](09-HEADSCALE)
+[Назад: маршрутизация](07-ROUTING) | [К оглавлению](Home) | [Далее: System и SSH-TUI](10-SYSTEM-AND-TUI)
 
 ## Зачем runtime-модули отделены от панели
 
-Панель, proxy cores и Headscale имеют разные upstream release cycles. Модульная
-модель позволяет обновить один binary без пересборки панели и без замены config.
+Панель и proxy runtimes имеют разные upstream release cycles. Модульная модель
+позволяет обновить один binary без пересборки панели и без замены config.
 
 ```text
 root-owned manifest
@@ -32,15 +32,14 @@ module updater -> version directory -> atomic current symlink -> service restore
 
 | ID | Upstream | Driver | Runtime root | Unit |
 |---|---|---|---|---|
-| `xray` | `XTLS/Xray-core` latest release | release | cores | `infiproxy-xray.service` |
-| `sing-box` | `SagerNet/sing-box` latest release | release | cores | `infiproxy-sing-box.service` |
-| `hysteria` | `apernet/hysteria` latest release | release | cores | `infiproxy-hysteria.service` |
-| `tuic` | `tuic-protocol/tuic` latest release | release | cores | `infiproxy-tuic.service` |
-| `mtproto` | `TelegramMessenger/MTProxy` `master` commit | source build | cores | `infiproxy-mtproto.service` |
-| `headscale` | `juanfont/headscale` latest release | dedicated | modules | `headscale.service` |
+| `xray` | `XTLS/Xray-core` `v26.3.27` | pinned-release | cores | `infiproxy-xray.service` |
+| `sing-box` | `SagerNet/sing-box` `v1.13.20` | pinned-release | cores | `infiproxy-sing-box.service` |
+| `hysteria` | `apernet/hysteria` `app/v2.12.2` | pinned-release | cores | `infiproxy-hysteria.service` |
+| `tuic` | `tuic-protocol/tuic` `tuic-server-1.0.0` | pinned-release | cores | `infiproxy-tuic.service` |
+| `mihomo` | `MetaCubeX/mihomo` `v1.19.30` | pinned-release | cores | `infiproxy-mihomo.service` |
 
-MTProto version — commit SHA, потому что updater компилирует source. Остальные
-версии — GitHub release tags.
+Все активные bundled modules используют GitHub release tags и проверяемые
+release assets. Source-build drivers в активном продукте отсутствуют.
 
 ## Manifest contract
 
@@ -60,15 +59,16 @@ Parser:
 - требует root ownership и отсутствие group/world write для installed registry;
 - для generic import ограничивает runtime собственным tree/unit/config.
 
-## Web checker и root updater
+## Web metadata и root updater
 
 Это разные компоненты:
 
-### Web checker
+### Web metadata reader
 
-- стартует примерно через 35 секунд после панели;
-- каждые 2 часа опрашивает GitHub API;
-- сохраняет latest/check state в SQLite;
+- периодически и при открытии страницы перечитывает sanitized state;
+- для module metadata может выполнять bounded GitHub API check;
+- для обновления самой панели GitHub не вызывает;
+- сохраняет безопасные latest/check fields в SQLite;
 - зеркалирует безопасные state fields в `/var/lib/infiproxy/modules/<id>.env`;
 - никогда не скачивает и не запускает binary.
 
@@ -135,17 +135,17 @@ sudo infiproxy-module-update --check <id>
 
 Это remove runtime, не secure erase secrets.
 
-### Install latest из Available catalog
+### Install validated release из Available catalog
 
 Создает `.register`. Worker повторно валидирует root manifest, активирует его,
-создает config parent и сразу пытается установить latest. При fail request и
+создает config parent и сразу пытается установить manifest target. При fail request и
 manifest получают `.failed` marker.
 
 ## Проверка release asset
 
 Для release module updater:
 
-1. вызывает GitHub latest release API;
+1. для `pinned-release` вызывает API точного release tag и отдельно наблюдает latest;
 2. строит точное asset name для `amd64`/`arm64`;
 3. принимает SHA-256 digest asset metadata либо официальный checksum sidecar;
 4. отвергает URL вне `github.com/<manifest-repo>/releases/download/`;
@@ -172,8 +172,6 @@ Runtime layouts:
 ```text
 /opt/infiproxy/cores/<id>/<version>/<binary>
 /opt/infiproxy/cores/<id>/current -> <version>
-/opt/infiproxy/modules/headscale/<version>/headscale
-/opt/infiproxy/modules/headscale/current -> <version>
 ```
 
 ## Service state и rollback
@@ -188,11 +186,9 @@ Runtime layouts:
   старый service restart-ится;
 - config не заменяется.
 
-Для обычных cores binary rollback не откатывает ручную config migration. Поэтому
+Binary rollback не откатывает ручную config migration. Поэтому
 не меняйте config под новую major version до успешного binary canary либо держите
-отдельный backup. Headscale обрабатывается строже: updater делает backup config и
-state/SQLite, останавливает active service перед потенциально мигрирующим
-`configtest` и при ошибке восстанавливает binary link, config, DB и service state.
+отдельный backup.
 
 ## Module config backup
 
@@ -236,7 +232,7 @@ sudo INFIPROXY_FORCE_IPV4=true \
 
 | Пункт | Фактическое действие |
 |---|---|
-| **Show installed/latest status** | Запускает `infiproxy-module-update --check-all`; для каждого active manifest обращается к GitHub и сравнивает version marker с latest release/commit. |
+| **Show installed/latest status** | Запускает `infiproxy-module-update --check-all`; сравнивает version marker с validated target и отдельно сообщает о более новом upstream release. |
 | **Check one module** | Предлагает динамический список и выполняет только `--check <id>`; binary/config не меняются. |
 | **Install or update one module** | Сначала выполняет check, затем спрашивает подтверждение и запускает `--update <id>` от root. |
 | **Restart module updater** | Выполняет `systemctl daemon-reload` и включает timer/path watcher; модули при этом не обновляются немедленно. |
@@ -272,10 +268,11 @@ decision root-оператора.
 
 ### Detection
 
-- web checker стартует примерно через 20 секунд;
-- каждые 2 часа сравнивает current SHA и GitHub ref;
+- root timer каждые 15 минут fetch-ит pinned Git ref;
 - repo/ref читаются из root-owned `/etc/infiproxy-update.conf`;
-- state записывается в SQLite и `panel-update-state.env`.
+- applied SHA берется из root-written `panel-last-applied.sha`;
+- root пишет bounded `panel-update-status.env`, а web только зеркалирует его в
+  SQLite и публикует policy в `panel-update-state.env`.
 
 ### Schedule
 
@@ -287,20 +284,18 @@ maintenance time.
 
 Web owner button и TUI создают request file. Наличие request bypass-ит schedule.
 
-> [!CAUTION]
-> TUI **Update panel now** позволяет подтвердить запуск даже когда check пишет
-> `status current`. Request bypass-ит normal due check, поэтому возможна лишняя
-> повторная сборка/установка. Если current, отвечайте No.
+Если current и latest совпадают, request удаляется до backup/build, поэтому
+повторная сборка не выполняется.
 
 ### Pre-update backup
 
 Root updater до checkout создает:
 
-- копии panel binary и обоих privileged Rust helpers;
+- копии panel binary и всех privileged Rust helpers, включая reconciler;
 - SQLite `.backup`;
-- tar panel/core/Headscale configs;
+- tar panel/core configs;
 - manifests/catalog;
-- Nginx sites;
+- admin и subscription/rules Nginx sites;
 - metadata с previous commit.
 
 Если DB/config backup failed, update не начинается.
@@ -313,7 +308,8 @@ Updater разрешает только fast-forward переход от уст�
 bootstrap/install и до 15 раз
 проверяет local `/ready` с интервалом 2 s. Он отказывается проверять non-local
 bind. При failure восстанавливает configs, DB, все control binaries и previous
-source revision.
+source revision. Failed target SHA не публикуется: root marker изменяется одной
+atomic replace только внутри successful readiness boundary.
 
 Лог:
 

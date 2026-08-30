@@ -62,22 +62,33 @@ Protocol profiles + secret_values + routing sets + subscription user UUID
 |---|---|---|---|---|---|
 | `VLESS-XHTTP-SAFE` | VLESS + REALITY + XHTTP | AUTO-SAFE | disabled | `node.infiproxy.local:8443` | `xray.reality.public_key`, `xray.reality.short_id` |
 | `VLESS-REALITY-TCP-FALLBACK` | VLESS + REALITY + TCP/RAW | COMPAT | disabled | `node.infiproxy.local:7443` | `xray.reality.public_key`, `xray.reality.short_id` |
+| `VLESS-*-EXPERIMENTAL` | VLESS + ShadowTLS v3 / ResTLS / JLS | COMPAT | disabled | TCP `7543`-`7743` | Credential выбранной единственной wrapper |
 | `SS2022-SHADOWTLS-FALLBACK` | SS2022 + ShadowTLS v3 | COMPAT | disabled | `node.infiproxy.local:9443` | `shadowsocks.2022.password`, `shadowtls.password` |
 | `ANYTLS-EXPERIMENTAL` | AnyTLS | COMPAT | disabled | `node.infiproxy.local:10443` | `anytls.password` |
+| `ANYTLS-TLS` / `ANYTLS-SHADOWTLS-V3` | AnyTLS explicit stable variants | COMPAT | disabled | TCP `10543` / `10643` | AnyTLS password; wrapper password for ShadowTLS |
+| `ANYTLS-RESTLS-EXPERIMENTAL` / `ANYTLS-JLS-EXPERIMENTAL` | AnyTLS camouflage variants | COMPAT | disabled | TCP `10743` / `10843` | AnyTLS and selected wrapper credentials |
 | `HYSTERIA2-SPEED` | Hysteria2 | SPEED | disabled | `node.infiproxy.local:443/udp` | `hysteria2.password`, optional `hysteria2.obfs_password` |
 | `TUIC-SPEED` | TUIC | SPEED | disabled | `node.infiproxy.local:11443/udp` | `tuic.password` |
+| `TROJAN-*` | TLS, ShadowTLS v3, ResTLS, JLS, REALITY | COMPAT | disabled | TCP `12443`-`12843` | Per-user UUID plus selected wrapper references |
+| `SNELL-V5-*` | plain, ShadowTLS v3, ResTLS, JLS | COMPAT | disabled | TCP `13443`-`13743` | `snell.psk` plus selected wrapper references |
+| `MIERU-TCP-COMPATIBILITY` | Mieru TCP | COMPAT | disabled | TCP `14443` | `mieru.password` |
+| `TRUSTTUNNEL-H2-EXPERIMENTAL` | TrustTunnel TLS/H2 | COMPAT | disabled | TCP `15443` | Per-user UUID; fixed TLS files |
+| `SHADOWQUIC-EXPERIMENTAL` | ShadowQUIC + intrinsic JLS | SPEED | disabled | UDP `16443` | Per-user UUID |
+| `SUDOKU-HTTPMASK-EXPERIMENTAL` | Sudoku legacy HTTPMask | COMPAT | disabled | TCP `17443` | `sudoku.key` |
 
-При первом запуске все шесть profiles выключены. Повторный запуск или обновление
-добавляет отсутствующие встроенные records через `ON CONFLICT DO NOTHING` и не
-перезаписывает уже измененные endpoint, параметры или switch. GUI редактирует
-встроенные records, но в beta не создает произвольные новые виды profile.
+При первом запуске все profiles выключены. Bootstrap marker помечает каталог
+завершенным, поэтому повторный запуск или обновление не восстанавливает удаленные
+profiles и не перезаписывает endpoint, параметры или switch. GUI редактирует
+встроенные records; новые protocol kinds появляются только вместе с доверенным
+adapter package.
 
 ## Общие поля редактора
 
 ### Enabled
 
-Определяет только включение объекта в generated YAML. Switch не проверяет
-secret badge, runtime или firewall.
+Включает объект в desired client/server state и создает новое поколение.
+Сохранение switch не гарантирует успех: дождитесь `Applied`; missing secret,
+native validation, health или listener error приводят к fail-closed/rollback.
 
 ### Server address
 
@@ -246,10 +257,10 @@ Generated object:
 - при непустом optional secret name добавляется Salamander obfs.
 
 Default profile содержит имя `hysteria2.obfs_password`, поэтому после включения
-generator добавит obfs. Starter Hysteria server config obfs не содержит. Выберите
-один согласованный вариант:
+adapter добавит obfs и в client, и в generated server config. Выберите один
+согласованный вариант:
 
-1. добавьте Salamander с тем же password в server config и secret store;
+1. сохраните Salamander password в secret store;
 2. очистите **Salamander obfs secret** в profile и не используйте obfs.
 
 Неверный obfs password обычно выглядит как timeout, а не явная auth error.
@@ -257,9 +268,11 @@ generator добавит obfs. Starter Hysteria server config obfs не соде
 ## AnyTLS
 
 Generated object включает password, SNI, `client-fingerprint: chrome`, `udp:
-true`. Server sing-box должен иметь AnyTLS inbound с тем же password и TLS
-certificate. AnyTLS появился в sing-box 1.12, поэтому перед включением проверьте
-installed version и поддержку client Mihomo.
+true`. Legacy `any-tls` использует проверенный sing-box fallback. Новые
+`anytls-*` профили предпочитают native Mihomo `v1.19.30`: TLS использует общий
+certificate resource, а ShadowTLS/ResTLS/JLS вместо certificate mode получают
+ровно одну соответствующую server wrapper. AnyTLS+REALITY отсутствует, потому
+что Mihomo явно не поддерживает эту комбинацию.
 
 `udp: true` на клиентском object не превращает underlying AnyTLS TCP listener в
 QUIC; это разрешение проксировать UDP-сессии механизмом протокола.
@@ -274,9 +287,12 @@ Generated object:
 - SNI и `alpn: [h3]`;
 - endpoint по UDP.
 
-Starter TUIC config содержит `"users": {}`. Для каждого Infiproxy user, которому
-выдается profile, server map должен содержать его UUID и password. Автоматической
-синхронизации нет.
+Для каждого enabled Infiproxy user server map должен содержать его UUID и
+password. Root reconciler строит runtime config из desired users, устанавливает
+его атомарно и после применения выполняет read-only observation. Панель хранит
+только desired/runtime counts и status (`synced`, `pending`, `drifted`,
+`runtime unavailable`, `unsupported observation` или `failed`), не дублируя
+UUID и credentials в таблице sync status.
 
 ## Roles и proxy groups
 
